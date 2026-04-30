@@ -14,8 +14,8 @@ distributed-rag-project/
 │           ├── retriever.py
 │           └── prompt_builder.py
 │
-├── llm/
-│   └── inference.py
+├──(done) llm/
+│           └── inference.py
 │
 ├── distributed/
 │   ├── request_models.py

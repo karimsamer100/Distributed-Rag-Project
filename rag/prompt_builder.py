@@ -32,8 +32,7 @@ def build_rag_prompt(query, retrieved_chunks):
     # Final prompt
     prompt = f"""
 You are a helpful assistant answering questions about distributed systems.
-
-Use ONLY the provided context to answer the question.
+Use the provided context to answer naturally. Do not list sources unless the user asks for them.context to answer the question.
 If the context is not enough, say that you do not have enough information.
 
 Context:

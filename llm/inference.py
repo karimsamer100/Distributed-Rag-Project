@@ -12,7 +12,7 @@ from rag.prompt_builder import build_rag_prompt, build_fallback_prompt
 
 # Ollama settings
 OLLAMA_BASE_URL = "http://localhost:11434"
-OLLAMA_MODEL_NAME = "tinyllama"
+OLLAMA_MODEL_NAME = "qwen2.5:1.5b"
 
 # Request settings
 REQUEST_TIMEOUT_SECONDS = 120
