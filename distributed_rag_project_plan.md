@@ -13,6 +13,7 @@ Build a distributed system that handles multiple user requests for an AI/RAG app
 - Monitoring/dashboard to show system status and performance.
 - Fault tolerance behavior such as failed workers and task reassignment.
 
+important notes : don't make any assumptions in workflow and ask before implementing 
 ---
 
 ## 1. Confirmed Requirements from Project Document

@@ -1,0 +1,41 @@
+distributed-rag-project/
+│
+├── data/
+│   ├── raw/
+│   └── vector_store/
+│
+├── ingestion/
+│   ├── load_data.py
+│   ├── chunking.py
+│   ├── build_index.py
+│   └── embedder.py
+│
+├── rag/
+│   ├── retriever.py
+│   └── prompt_builder.py
+│
+├── llm/
+│   └── inference.py
+│
+├── distributed/
+│   ├── request_models.py
+│   ├── request_queue.py
+│   ├── load_balancer.py
+│   ├── scheduler.py
+│   └── worker.py
+│
+├── monitoring/
+│   ├── metrics.py
+│   └── dashboard.py
+│
+├── client/
+│   └── load_generator.py
+│
+├── tests/
+│   ├── test_load.py
+│   └── test_failure.py
+│
+├── config.py
+├── main.py
+├── requirements.txt
+└── README.md
