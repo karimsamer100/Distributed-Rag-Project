@@ -1,18 +1,18 @@
 distributed-rag-project/
 │
-├── data/
-│   ├── raw/
-│   └── vector_store/
+├──(done) data/
+│           ├── raw/
+│           └── vector_store/
 │
-├── ingestion/
-│   ├── load_data.py
-│   ├── chunking.py
-│   ├── build_index.py
-│   └── embedder.py
+├──(done) ingestion/
+│           ├── load_data.py
+│           ├── chunking.py
+│           ├── build_index.py
+│           └── embedder.py
 │
-├── rag/
-│   ├── retriever.py
-│   └── prompt_builder.py
+├──(done) rag/
+│           ├── retriever.py
+│           └── prompt_builder.py
 │
 ├── llm/
 │   └── inference.py
