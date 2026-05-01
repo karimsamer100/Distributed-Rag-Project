@@ -6,3 +6,27 @@ RAG + LLM Chat Test_RESULTS.txt
 
 # VS Code (optional)
 .vscode/
+
+# Virtual environment
+.venv/
+venv/
+
+# Vector database (generated)
+data/vector_store/
+
+# Logs and temp files
+*.log
+*.tmp
+
+# Environment variables
+.env
+.env.local
+
+# Test and coverage
+.pytest_cache/
+.coverage
+.mypy_cache/
+
+# OS-specific
+.DS_Store
+Thumbs.db
