@@ -1,24 +1,25 @@
+import threading
+
+
 class LoadBalancer:
-    def __init__(self, workers, strategy="round_robin"):
+    """Round-robin load balancer.
+
+    For now we intentionally keep only round robin. It skips dead workers, but it
+    does not skip full workers; the scheduler is responsible for waiting until
+    the selected worker has free capacity.
+    """
+
+    def __init__(self, workers):
         self.workers = workers
-        self.strategy = strategy
         self.index = 0
+        self._lock = threading.Lock()
 
     def select_worker(self):
-        alive_workers = [w for w in self.workers if w.is_alive]
+        with self._lock:
+            alive_workers = [worker for worker in self.workers if worker.is_alive]
+            if not alive_workers:
+                return None
 
-        if not alive_workers:
-            return None
-
-        # Round Robin
-        worker = alive_workers[self.index % len(alive_workers)]
-        self.index += 1
-        return worker
-
-    def dispatch(self, task):
-        worker = self.select_worker()
-
-        if not worker:
-            return False, None
-
-        return worker.process(task)   
+            worker = alive_workers[self.index % len(alive_workers)]
+            self.index = (self.index + 1) % len(alive_workers)
+            return worker

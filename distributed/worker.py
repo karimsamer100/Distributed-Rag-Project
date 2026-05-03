@@ -1,96 +1,104 @@
-import time
 import random
 import sys
+import threading
+import time
 from pathlib import Path
 
-# Add project root to path for imports
 BASE_DIR = Path(__file__).resolve().parent.parent
 sys.path.append(str(BASE_DIR))
 
-from rag.retriever import ChromaRetriever
 from llm.inference import generate_answer
+from rag.retriever import ChromaRetriever
+
 
 class GPUWorker:
-    def __init__(self, worker_id, max_capacity, failure_rate=0.0):
+    def __init__(self, worker_id, max_capacity=2, failure_rate=0.0):
         self.worker_id = worker_id
         self.max_capacity = max_capacity
         self.failure_rate = failure_rate
-
         self.is_alive = True
 
         self.completed_requests = 0
         self.failed_requests = 0
         self.active_requests = 0
+        self.total_latency = 0.0
 
-        self.total_latency = 0
-        
-        # Initialize retriever
+        self._lock = threading.Lock()
         self.retriever = ChromaRetriever(top_k=3)
 
-    def can_accept_request(self) -> bool:
-        return self.is_alive and self.active_requests < self.max_capacity
+    def can_accept_request(self):
+        with self._lock:
+            return self.is_alive and self.active_requests < self.max_capacity
 
     def process(self, task):
-        """
-        Process a RAG task:
-        1. Retrieve context
-        2. Generate answer
-        3. Return results
-        """
-        if not self.is_alive:
-            return False, None
+        with self._lock:
+            if not self.is_alive:
+                print(f"[{self.worker_id}] ❌ DEAD")
+                return False, None
+            if self.active_requests >= self.max_capacity:
+                print(f"[{self.worker_id}] ⚠️ FULL")
+                return False, None
+            self.active_requests += 1
 
-        if self.active_requests >= self.max_capacity:
-            return False, None
-
-        self.active_requests += 1
+        print(f"[{self.worker_id}] ▶️ START task {task.task_id[:6]}")
         start = time.time()
 
         try:
-            # 1. Simulate hardware/network failure
             if random.random() < self.failure_rate:
-                self.failed_requests += 1
-                self.is_alive = False
-                return False, None
+                raise RuntimeError("simulated worker failure")
 
-            print(f"[Worker {self.worker_id}] Retrieving context for: {task.query[:30]}...")
-            
-            # 2. RAG Retrieval
             retrieved_chunks = self.retriever.retrieve(task.query)
-            
-            # 3. LLM Inference
-            # Determine mode based on similarity (simple logic: use RAG if chunks exist)
             mode = "rag" if retrieved_chunks else "fallback"
-            
-            print(f"[Worker {self.worker_id}] Generating answer (mode: {mode})...")
             answer = generate_answer(task.query, retrieved_chunks, mode=mode)
 
             latency = time.time() - start
-            self.total_latency += latency
-            self.completed_requests += 1
 
+            with self._lock:
+                self.completed_requests += 1
+                self.total_latency += latency
+
+            print(f"[{self.worker_id}] ✅ DONE task {task.task_id[:6]} ({latency:.2f}s)")
             return True, {
                 "answer": answer,
                 "latency": latency,
                 "worker_id": self.worker_id,
-                "chunks": retrieved_chunks
+                "task_id": task.task_id,
             }
 
-        except Exception as e:
-            print(f"[Worker {self.worker_id}] ERROR: {e}")
-            self.failed_requests += 1
-            return False, str(e)
-            
+        except Exception as error:
+            latency = time.time() - start
+            with self._lock:
+                self.failed_requests += 1
+            print(f"[{self.worker_id}] ❌ FAILED task {task.task_id[:6]} ({latency:.2f}s) | {error}")
+            return False, None
+
         finally:
-            self.active_requests -= 1
+            with self._lock:
+                self.active_requests -= 1
 
     def recover(self):
-        self.is_alive = True
+        with self._lock:
+            self.is_alive = True
 
-    def utilization(self) -> float:
-        return self.active_requests / self.max_capacity
+    def utilization(self):
+        with self._lock:
+            return self.active_requests / self.max_capacity
 
     def average_latency(self):
-        if self.completed_requests == 0:
-            return 0
-        return self.total_latency / self.completed_requests
+        with self._lock:
+            if self.completed_requests == 0:
+                return 0.0
+            return self.total_latency / self.completed_requests
+
+    def snapshot(self):
+        with self._lock:
+            avg_latency = 0.0 if self.completed_requests == 0 else self.total_latency / self.completed_requests
+            return {
+                "worker_id": self.worker_id,
+                "alive": self.is_alive,
+                "active": self.active_requests,
+                "capacity": self.max_capacity,
+                "completed": self.completed_requests,
+                "failed": self.failed_requests,
+                "avg_latency": avg_latency,
+            }

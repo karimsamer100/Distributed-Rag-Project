@@ -1,28 +1,45 @@
 import time
 
+
 class Scheduler:
-    def __init__(self, load_balancer, max_retries=3, retry_delay=0.05):
+    def __init__(self, load_balancer, task_queue, wait_interval=0.10):
         self.lb = load_balancer
-        self.max_retries = max_retries
-        self.retry_delay = retry_delay
+        self.task_queue = task_queue
+        self.wait_interval = wait_interval
 
     def handle_request(self, task):
-        print(f"[Scheduler] Handling task {task.task_id[:6]}")
+        """Synchronously handle one client request.
 
-        for attempt in range(self.max_retries + 1):
+        Each client request runs on its own thread in run_demo.py. This method
+        keeps trying until round robin chooses an alive worker with free capacity.
+        """
+        print(f"[Scheduler] 📩 New task {task.task_id[:6]}")
+        self.task_queue.add_task(task)
+        queued_task = self.task_queue.get_task()
+
+        while True:
             worker = self.lb.select_worker()
 
-            if not worker:
-                print("[Scheduler] No available workers")
-                return None
+            if worker is None:
+                print(f"[Scheduler] ❌ No alive workers → {queued_task.task_id[:6]} waiting...")
+                time.sleep(self.wait_interval)
+                continue
 
-            success, result = worker.process(task)
+            if worker.can_accept_request():
+                break
 
-            if success:
-                return result
+            print(f"[Scheduler] ⏳ {worker.worker_id} busy → {queued_task.task_id[:6]} waiting...")
+            time.sleep(self.wait_interval)
 
-            print(f"[Scheduler] Retry {attempt+1} for task {task.task_id[:6]}")
-            time.sleep(self.retry_delay)
+        print(f"[Scheduler] 🚀 Sending {queued_task.task_id[:6]} → {worker.worker_id}")
+        self.task_queue.assign_task(queued_task, worker.worker_id)
 
-        print(f"[Scheduler] Task {task.task_id[:6]} FAILED after retries")
+        success, result = worker.process(queued_task)
+
+        if success:
+            self.task_queue.complete_task(queued_task.task_id, result)
+            return result
+
+        self.task_queue.fail_task(queued_task.task_id)
+        print(f"[Scheduler] ❌ Task {queued_task.task_id[:6]} FAILED")
         return None

@@ -6,7 +6,6 @@ class TaskQueue:
         self.queue = Queue()
         self.lock = Lock()
 
-        # tracking
         self.tasks = {}          # task_id → Task
         self.in_progress = {}    # task_id → worker_id
 
@@ -16,7 +15,7 @@ class TaskQueue:
             self.tasks[task.task_id] = task
             self.queue.put(task)
 
-    # Get next task
+    # Get next task (blocking)
     def get_task(self):
         return self.queue.get()
 
@@ -41,6 +40,7 @@ class TaskQueue:
             if not task:
                 return
 
+            task.retry_count += 1   # 🔥 IMPORTANT FIX
             task.fail()
             self.in_progress.pop(task_id, None)
 
@@ -48,29 +48,7 @@ class TaskQueue:
                 print(f"[RETRY] Task {task_id[:6]} attempt {task.retry_count}")
                 self.queue.put(task)
             else:
-                task.drop()
                 print(f"[DROP] Task {task_id[:6]} exceeded max retries")
-
-    # Reassign all tasks of a failed worker
-    def reassign_worker_tasks(self, worker_id):
-        with self.lock:
-            to_reassign = [
-                task_id for task_id, w in self.in_progress.items()
-                if w == worker_id
-            ]
-
-            for task_id in to_reassign:
-                task = self.tasks[task_id]
-                task.fail()
-
-                if task.retry_count <= task.max_retries:
-                    print(f"[REASSIGN] Task {task_id[:6]} attempt {task.retry_count}")
-                    self.queue.put(task)
-                else:
-                    task.drop()
-                    print(f"[DROP] Task {task_id[:6]} exceeded max retries")
-
-                self.in_progress.pop(task_id)
 
     def size(self):
         return self.queue.qsize()
