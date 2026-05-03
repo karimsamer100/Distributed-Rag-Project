@@ -14,7 +14,7 @@ sys.path.append(str(CURRENT_DIR))
 sys.path.append(str(PROJECT_ROOT))
 NUM_REQUESTS = 10
 NUM_WORKERS = 3
-WORKER_CAPACITY = 3
+WORKER_CAPACITY = 2
 
 
 def print_dashboard(workers):
