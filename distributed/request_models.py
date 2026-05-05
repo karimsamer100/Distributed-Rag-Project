@@ -1,5 +1,6 @@
 import uuid
 import time
+import threading
 
 class TaskStatus:
     PENDING = "PENDING"
@@ -7,6 +8,7 @@ class TaskStatus:
     COMPLETED = "COMPLETED"
     FAILED = "FAILED"
     DROPPED = "DROPPED"
+    REJECTED = "REJECTED"
 
 
 class Task:
@@ -19,6 +21,7 @@ class Task:
 
         self.assigned_worker = None
         self.result = None
+        self.completion_event = threading.Event()
 
         self.created_at = time.time()
         self.started_at = None
@@ -42,6 +45,9 @@ class Task:
         self.status = TaskStatus.FAILED
         self.assigned_worker = None
         self.retry_count += 1
+
+    def reject(self):
+        self.status = TaskStatus.REJECTED
 
     def drop(self):
         self.status = TaskStatus.DROPPED

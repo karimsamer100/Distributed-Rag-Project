@@ -2,8 +2,9 @@ from queue import Queue
 from threading import Lock
 
 class TaskQueue:
-    def __init__(self):
-        self.queue = Queue()
+    def __init__(self, max_size=100):
+        self.max_size = max_size
+        self.queue = Queue(maxsize=max_size)
         self.lock = Lock()
 
         self.tasks = {}          # task_id → Task
@@ -12,8 +13,11 @@ class TaskQueue:
     # Add new task
     def add_task(self, task):
         with self.lock:
+            if self.queue.full():
+                return False
             self.tasks[task.task_id] = task
             self.queue.put(task)
+            return True
 
     # Get next task (blocking)
     def get_task(self):
@@ -32,6 +36,7 @@ class TaskQueue:
             if task:
                 task.complete(result)
                 self.in_progress.pop(task_id, None)
+                task.completion_event.set()  # 🔔 Signal the client!
 
     # Handle failure (retry or drop)
     def fail_task(self, task_id):
@@ -49,6 +54,27 @@ class TaskQueue:
                 self.queue.put(task)
             else:
                 print(f"[DROP] Task {task_id[:6]} exceeded max retries")
+                task.completion_event.set()  # 🔔 Signal the client! (failed/dropped)
 
     def size(self):
         return self.queue.qsize()
+
+    def recover_worker_tasks(self, worker_id):
+        """Finds all tasks assigned to a failed worker and puts them back in the queue."""
+        with self.lock:
+            tasks_to_rescue = [
+                tid for tid, wid in self.in_progress.items() if wid == worker_id
+            ]
+            
+            if not tasks_to_rescue:
+                return
+                
+            print(f"[RECOVERY] 🚑 Rescuing {len(tasks_to_rescue)} tasks from failed {worker_id}")
+            for tid in tasks_to_rescue:
+                task = self.tasks.get(tid)
+                if task:
+                    # Mark as failed locally so it can be retried
+                    task.fail()
+                    self.in_progress.pop(tid, None)
+                    # Put back in the master queue
+                    self.queue.put(task)

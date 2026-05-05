@@ -18,12 +18,12 @@ OLLAMA_MODEL_NAME = "qwen2.5:1.5b"
 REQUEST_TIMEOUT_SECONDS = 120
 
 
-def call_ollama(prompt):
+def call_ollama(prompt, base_url=OLLAMA_BASE_URL):
     """
     Send a prompt to the local Ollama server and return the generated answer.
     """
 
-    url = f"{OLLAMA_BASE_URL}/api/generate"
+    url = f"{base_url}/api/generate"
 
     payload = {
         "model": OLLAMA_MODEL_NAME,
@@ -35,9 +35,10 @@ def call_ollama(prompt):
         response = requests.post(
             url,
             json=payload,
+            headers={'ngrok-skip-browser-warning': 'true'},
             timeout=REQUEST_TIMEOUT_SECONDS,
         )
-
+        # Check for HTTP errors (404, 502, 500, etc.)
         response.raise_for_status()
 
         data = response.json()
@@ -50,9 +51,9 @@ def call_ollama(prompt):
         return answer
 
     except requests.exceptions.ConnectionError:
-        return (
-            "Could not connect to Ollama. "
-            "Make sure Ollama is installed and running on http://localhost:11434."
+        raise ConnectionError(
+            f"Could not connect to Ollama at {base_url}. "
+            "Make sure Ollama is installed and running."
         )
 
     except requests.exceptions.Timeout:
@@ -62,7 +63,7 @@ def call_ollama(prompt):
         return f"Ollama request failed: {error}"
 
 
-def generate_answer(query, retrieved_chunks=None, mode="rag"):
+def generate_answer(query, retrieved_chunks=None, mode="rag", base_url=OLLAMA_BASE_URL):
     """
     Main LLM interface used by the rest of the project.
 
@@ -72,6 +73,7 @@ def generate_answer(query, retrieved_chunks=None, mode="rag"):
         mode:
             - "rag": use retrieved context
             - "fallback": answer without retrieved context
+        base_url: Ollama server URL (default: http://localhost:11434)
 
     Output:
         final answer from the LLM
@@ -92,7 +94,7 @@ def generate_answer(query, retrieved_chunks=None, mode="rag"):
     else:
         raise ValueError(f"Unknown generation mode: {mode}")
 
-    answer = call_ollama(prompt)
+    answer = call_ollama(prompt, base_url)
 
     return answer
 
