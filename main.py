@@ -10,20 +10,27 @@ sys.path.append(str(PROJECT_ROOT))
 
 from distributed.load_balancer import LoadBalancer
 from distributed.scheduler import Scheduler
-from distributed.worker import GPUWorker
 from distributed.request_models import Task
 from distributed.request_queue import TaskQueue
 
+from distributed.remote_worker import RemoteWorker
+from config import (
+    WORKERS,
+    LOAD_BALANCING_STRATEGY,
+    NUM_REQUESTS,
+    DELAY_BETWEEN_REQUESTS,
+    SCHEDULER_THREADS,
+)
 
 # =========================
 # Experiment Settings
 # =========================
 
-NUM_REQUESTS = 30
-WORKER_CAPACITY = 1
-DELAY_BETWEEN_REQUESTS = 0.5
+# NUM_REQUESTS = 30
+# WORKER_CAPACITY = 1
+# DELAY_BETWEEN_REQUESTS = 0.5
 
-LOAD_BALANCING_STRATEGY = "round_robin"
+# LOAD_BALANCING_STRATEGY = "round_robin"
 # Options:
 # "round_robin"
 # "least_connections"
@@ -175,27 +182,23 @@ def print_summary(workers, results, total_test_time):
 
 
 def main():
-    worker_urls = [
-        "http://localhost:11434",
-        "https://ankle-footprint-anger.ngrok-free.dev",
-        "https://overkill-symphony-catnip.ngrok-free.dev",
-    ]
+    # worker_urls = [
+    #     "http://localhost:11434",
+    #     "https://ankle-footprint-anger.ngrok-free.dev",
+    #     "https://overkill-symphony-catnip.ngrok-free.dev",
+    # ]
 
     task_queue = TaskQueue()
 
-    def on_worker_status_change(worker_id, alive):
-        if not alive:
-            task_queue.recover_worker_tasks(worker_id)
-
     workers = [
-        GPUWorker(
-            worker_id=f"worker-{i + 1}",
-            max_capacity=WORKER_CAPACITY,
-            llm_url=url,
-            on_status_change=on_worker_status_change,
+        RemoteWorker(
+            worker_id=worker["id"],
+            base_url=worker["url"],
+            max_capacity=worker["capacity"],
         )
-        for i, url in enumerate(worker_urls)
+        for worker in WORKERS
     ]
+    
 
     for worker in workers:
         worker.start_heartbeat(interval=5)
@@ -207,7 +210,7 @@ def main():
 
     scheduler = Scheduler(load_balancer, task_queue)
 
-    scheduler.start(num_threads=6)
+    scheduler.start(num_threads=SCHEDULER_THREADS)
 
     print_dashboard(workers)
 

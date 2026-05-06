@@ -45,7 +45,7 @@ class TaskQueue:
             if not task:
                 return
 
-            task.retry_count += 1   # 🔥 IMPORTANT FIX
+           
             task.fail()
             self.in_progress.pop(task_id, None)
 
