@@ -1,6 +1,7 @@
 import sys
 import time
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 CURRENT_DIR = Path(__file__).resolve().parent
@@ -14,6 +15,9 @@ from distributed.request_models import Task
 from distributed.request_queue import TaskQueue
 
 from distributed.remote_worker import RemoteWorker
+from monitoring.metrics import MetricsCollector
+from monitoring.dashboard import SystemDashboard
+
 from config import (
     WORKERS,
     LOAD_BALANCING_STRATEGY,
@@ -21,21 +25,6 @@ from config import (
     DELAY_BETWEEN_REQUESTS,
     SCHEDULER_THREADS,
 )
-
-# =========================
-# Experiment Settings
-# =========================
-
-# NUM_REQUESTS = 30
-# WORKER_CAPACITY = 1
-# DELAY_BETWEEN_REQUESTS = 0.5
-
-# LOAD_BALANCING_STRATEGY = "round_robin"
-# Options:
-# "round_robin"
-# "least_connections"
-# "load_aware"
-
 
 TEST_QUERIES = [
     "What is load balancing in distributed systems?",
@@ -195,6 +184,7 @@ def main():
             worker_id=worker["id"],
             base_url=worker["url"],
             max_capacity=worker["capacity"],
+            on_offline=task_queue.recover_worker_tasks
         )
         for worker in WORKERS
     ]
@@ -202,6 +192,12 @@ def main():
 
     for worker in workers:
         worker.start_heartbeat(interval=5)
+    
+    print("[Main] Checking worker health before starting test...")
+    for worker in workers:
+        alive = worker.check_health()
+        print(f"[Main] {worker.worker_id} health = {alive}")
+
 
     load_balancer = LoadBalancer(
         workers,
@@ -212,34 +208,40 @@ def main():
 
     scheduler.start(num_threads=SCHEDULER_THREADS)
 
-    print_dashboard(workers)
+    # =========================
+    # MONITORING SETUP
+    # =========================
+    metrics = MetricsCollector(workers, scheduler)
+    dashboard = SystemDashboard(metrics, algorithm_name=LOAD_BALANCING_STRATEGY)
 
     print(f"[Main] Load Balancing Strategy: {LOAD_BALANCING_STRATEGY}")
     print(f"[Main] Number of Requests: {NUM_REQUESTS}")
 
-    threads = []
-    results = {}
 
-    test_start_time = time.time()
 
-    for task_number in range(1, NUM_REQUESTS + 1):
-        thread = threading.Thread(
-            target=send_request,
-            args=(task_number, scheduler, results),
-            name=f"client-thread-{task_number}",
-        )
+    def run_experiment():
+        threads = []
+        results = {}
+        test_start_time = time.time()
 
-        threads.append(thread)
-        thread.start()
+        with ThreadPoolExecutor(max_workers=20) as executor:
+            for task_number in range(1, NUM_REQUESTS + 1):
+                executor.submit(
+                    send_request, 
+                    task_number, 
+                    scheduler, 
+                    results
+                )
+                time.sleep(DELAY_BETWEEN_REQUESTS)
 
-        time.sleep(DELAY_BETWEEN_REQUESTS)
+        total_test_time = time.time() - test_start_time
+        print_summary(workers, results, total_test_time)
 
-    for thread in threads:
-        thread.join()
+    # Start experiment in a background thread so the dashboard can run in main thread
+    threading.Thread(target=run_experiment, daemon=True).start()
 
-    total_test_time = time.time() - test_start_time
-
-    print_summary(workers, results, total_test_time)
+    # Start the Dashboard (Blocks until window is closed)
+    dashboard.start()
 
 
 if __name__ == "__main__":

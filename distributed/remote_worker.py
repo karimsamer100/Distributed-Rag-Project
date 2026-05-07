@@ -4,17 +4,20 @@ import requests
 
 
 class RemoteWorker:
-    def __init__(self, worker_id, base_url, max_capacity=1):
+    def __init__(self, worker_id, base_url, max_capacity=1, on_offline=None):
         self.worker_id = worker_id
         self.base_url = base_url.rstrip("/")
         self.max_capacity = max_capacity
+        self.on_offline = on_offline
 
-        self.is_alive = True
+        self.is_alive = False
         self.active_requests = 0
 
         self.completed_requests = 0
         self.failed_requests = 0
         self.total_latency = 0.0
+        self.cached_remote_metrics = None
+        self.has_connected = False
 
         self._lock = threading.Lock()
 
@@ -102,15 +105,23 @@ class RemoteWorker:
 
             if was_alive and not alive_now:
                 print(f"[{self.worker_id}] OFFLINE")
+                if self.on_offline:
+                    self.on_offline(self.worker_id)
 
             if not was_alive and alive_now:
-                print(f"[{self.worker_id}] RECOVERED")
+                if not self.has_connected:
+                    print(f"[{self.worker_id}] ONLINE")
+                    self.has_connected = True
+                else:
+                    print(f"[{self.worker_id}] RECOVERED")
+
+            # Fetch metrics in the background heartbeat thread
+            if alive_now:
+                self.cached_remote_metrics = self.fetch_metrics()
 
             time.sleep(interval)
 
     def snapshot(self):
-        remote_metrics = self.fetch_metrics()
-
         with self._lock:
             avg_latency = 0.0 if self.completed_requests == 0 else self.total_latency / self.completed_requests
 
@@ -124,13 +135,12 @@ class RemoteWorker:
                 "avg_latency": avg_latency,
             }
 
+        remote_metrics = self.cached_remote_metrics
         if remote_metrics:
-            snap["active"] = remote_metrics.get("active_requests", snap["active"])
-            snap["capacity"] = remote_metrics.get("max_capacity", snap["capacity"])
-            snap["completed"] = remote_metrics.get("completed_requests", snap["completed"])
-            snap["failed"] = remote_metrics.get("failed_requests", snap["failed"])
-            snap["avg_latency"] = remote_metrics.get("avg_latency", snap["avg_latency"])
+            # We keep local tracking for active/completed/capacity so the 
+            # Dashboard matches the Master's perspective of the experiment.
             snap["utilization"] = remote_metrics.get("utilization", 0.0)
+            snap["remote_total_done"] = remote_metrics.get("completed_requests", 0)
         else:
             snap["utilization"] = 0.0
 

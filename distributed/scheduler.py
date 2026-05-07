@@ -84,3 +84,11 @@ class Scheduler:
         
         # If it reached here, it was either DROPPED (too many retries) or REJECTED
         return None
+    def get_active_tasks(self, worker_id):
+        """Returns a list of active task IDs for a specific worker."""
+        with self.task_queue.lock:
+            return [
+                f"Req-{self.task_queue.tasks[tid].user_id}"
+                for tid, wid in self.task_queue.in_progress.items()
+                if wid == worker_id and tid in self.task_queue.tasks
+            ]

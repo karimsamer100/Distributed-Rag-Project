@@ -1,71 +1,67 @@
-import time
-import requests
-import sys
-from pathlib import Path
+import tkinter as tk
 
-BASE_DIR = Path(__file__).resolve().parent.parent
-sys.path.append(str(BASE_DIR))
+class SystemDashboard:
+    def __init__(self, metrics_collector, algorithm_name="Round-Robin"):
+        self.metrics = metrics_collector
+        self.algorithm_name = algorithm_name
+        
+        # 1. Setup the main popup window
+        self.root = tk.Tk()
+        self.root.title("GPU Cluster Monitor")
+        self.root.geometry("650x450")
+        self.root.configure(bg="#1e1e2e") # Deep dark mode
 
-from config import WORKERS
+        self.worker_labels = {}
+        self.setup_ui()
 
+    def setup_ui(self):
+        # --- HEADER SECTION ---
+        title = tk.Label(self.root, text="System Administrator Dashboard", 
+                         font=("Arial", 16, "bold"), bg="#1e1e2e", fg="white")
+        title.pack(pady=(15, 0))
 
-def fetch_worker_status(worker):
-    url = worker["url"]
+        # Show the Load Balancing Algorithm
+        algo_label = tk.Label(self.root, text=f"Active Algorithm: {self.algorithm_name}", 
+                              font=("Courier", 12, "italic"), bg="#1e1e2e", fg="#f9e2af")
+        algo_label.pack(pady=(0, 15))
 
-    try:
-        health = requests.get(f"{url}/health", timeout=2).json()
-        metrics = requests.get(f"{url}/metrics", timeout=2).json()
+        # --- WORKER CARDS ---
+        initial_data = self.metrics.get_system_snapshot()
 
-        return {
-            "id": worker["id"],
-            "alive": True,
-            "worker_id": health.get("worker_id"),
-            "active": metrics.get("active_requests", 0),
-            "capacity": metrics.get("max_capacity", worker["capacity"]),
-            "utilization": metrics.get("utilization", 0),
-            "completed": metrics.get("completed_requests", 0),
-            "failed": metrics.get("failed_requests", 0),
-            "avg_latency": metrics.get("avg_latency", 0),
-        }
+        for snap in initial_data:
+            frame = tk.Frame(self.root, bg="#313244", bd=0, relief="flat", padx=10, pady=10)
+            frame.pack(fill="x", padx=20, pady=5)
+            
+            # Create the dynamic text label for this worker
+            label = tk.Label(frame, text="", font=("Courier", 11), bg="#313244", fg="#a6e3a1", justify="left")
+            label.pack(anchor="w")
+            
+            self.worker_labels[snap['worker_id']] = label
 
-    except Exception:
-        return {
-            "id": worker["id"],
-            "alive": False,
-            "worker_id": worker["id"],
-            "active": 0,
-            "capacity": worker["capacity"],
-            "utilization": 0,
-            "completed": 0,
-            "failed": 0,
-            "avg_latency": 0,
-        }
+    def update_data(self):
+        """Fetches fresh data and updates the UI."""
+        current_data = self.metrics.get_system_snapshot()
 
+        for snap in current_data:
+            wid = snap['worker_id']
+            
+            # Format the active tasks for display (e.g., "[Req-1, Req-2]")
+            active_list = snap.get('active_tasks', [])
+            tasks_str = f"[{', '.join(active_list)}]" if active_list else "[Idle]"
 
-def main():
-    while True:
-        print("\033c", end="")  # clear terminal
-
-        print("=" * 25 + " LIVE MONITORING DASHBOARD " + "=" * 25)
-
-        for worker in WORKERS:
-            snap = fetch_worker_status(worker)
-
-            print(
-                f"[{snap['id']}] "
-                f"Alive={snap['alive']} | "
-                f"Active={snap['active']}/{snap['capacity']} | "
-                f"Util={snap['utilization']:.2f} | "
-                f"Done={snap['completed']} | "
-                f"Failed={snap['failed']} | "
-                f"Avg Latency={snap['avg_latency']:.2f}s"
+            # Build the multi-line text block for the dashboard card
+            status_text = (
+                f"Node: {wid} | {'🟢 ALIVE' if snap['alive'] else '🔴 DEAD'}\n"
+                f"Tasks ({snap['active']}/{snap['capacity']}): {tasks_str}\n"
+                f"Metrics: {snap['completed']} Done | {snap['failed']} Failed | Avg Latency: {snap['avg_latency']:.2f}s"
             )
+            
+            if wid in self.worker_labels:
+                self.worker_labels[wid].config(text=status_text)
 
-        print("=" * 78)
-        print("Press CTRL+C to stop dashboard.")
+        # Refresh every 100ms for a snappier visual of tasks jumping around
+        self.root.after(100, self.update_data)
 
-        time.sleep(3)
-
-
-if __name__ == "__main__":
-    main()
+    def start(self):
+        self.update_data()
+        self.root.mainloop()
