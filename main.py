@@ -13,15 +13,17 @@ from distributed.scheduler import Scheduler
 from distributed.worker import GPUWorker
 from distributed.request_models import Task
 from distributed.request_queue import TaskQueue
+from monitoring.metrics import MetricsCollector
+from monitoring.dashboard import SystemDashboard
 
 
 # =========================
 # Experiment Settings
 # =========================
 
-NUM_REQUESTS = 30
-WORKER_CAPACITY = 1
-DELAY_BETWEEN_REQUESTS = 0.5
+NUM_REQUESTS = 200
+WORKER_CAPACITIES = [1, 4, 4] # Edit individual worker capacities here
+DELAY_BETWEEN_REQUESTS = 0
 
 LOAD_BALANCING_STRATEGY = "round_robin"
 # Options:
@@ -120,6 +122,33 @@ def send_request(task_number, scheduler, results):
             )
 
 
+def run_simulation(workers, scheduler, results):
+    """Encapsulates the request-sending loop for the background thread."""
+    print(f"[Main] Load Balancing Strategy: {LOAD_BALANCING_STRATEGY}")
+    print(f"[Main] Number of Requests: {NUM_REQUESTS}")
+
+    threads = []
+    test_start_time = time.time()
+
+    for task_number in range(1, NUM_REQUESTS + 1):
+        thread = threading.Thread(
+            target=send_request,
+            args=(task_number, scheduler, results),
+            name=f"client-thread-{task_number}",
+        )
+
+        threads.append(thread)
+        thread.start()
+
+        time.sleep(DELAY_BETWEEN_REQUESTS)
+
+    for thread in threads:
+        thread.join()
+
+    total_test_time = time.time() - test_start_time
+    print_summary(workers, results, total_test_time)
+
+
 def print_summary(workers, results, total_test_time):
     print("\n" + "=" * 20 + " ASSIGNMENT TRACE " + "=" * 20)
 
@@ -176,7 +205,7 @@ def print_summary(workers, results, total_test_time):
 
 def main():
     worker_urls = [
-        "http://localhost:11434",
+        "https://impure-oil-spleen.ngrok-free.dev/",
         "https://ankle-footprint-anger.ngrok-free.dev",
         "https://overkill-symphony-catnip.ngrok-free.dev",
     ]
@@ -190,7 +219,7 @@ def main():
     workers = [
         GPUWorker(
             worker_id=f"worker-{i + 1}",
-            max_capacity=WORKER_CAPACITY,
+            max_capacity=WORKER_CAPACITIES[i] if i < len(WORKER_CAPACITIES) else 1,
             llm_url=url,
             on_status_change=on_worker_status_change,
         )
@@ -209,34 +238,26 @@ def main():
 
     scheduler.start(num_threads=6)
 
-    print_dashboard(workers)
+    # =========================
+    # Monitoring & Execution
+    # =========================
 
-    print(f"[Main] Load Balancing Strategy: {LOAD_BALANCING_STRATEGY}")
-    print(f"[Main] Number of Requests: {NUM_REQUESTS}")
+    # 1. Initialize monitoring components
+    collector = MetricsCollector(workers, scheduler)
+    dashboard = SystemDashboard(collector,LOAD_BALANCING_STRATEGY)
 
-    threads = []
     results = {}
 
-    test_start_time = time.time()
+    # 2. Start the simulation in a background thread so it doesn't block the UI
+    sim_thread = threading.Thread(
+        target=run_simulation, 
+        args=(workers, scheduler, results),
+        daemon=True # Ensure thread closes when main program exits
+    )
+    sim_thread.start()
 
-    for task_number in range(1, NUM_REQUESTS + 1):
-        thread = threading.Thread(
-            target=send_request,
-            args=(task_number, scheduler, results),
-            name=f"client-thread-{task_number}",
-        )
-
-        threads.append(thread)
-        thread.start()
-
-        time.sleep(DELAY_BETWEEN_REQUESTS)
-
-    for thread in threads:
-        thread.join()
-
-    total_test_time = time.time() - test_start_time
-
-    print_summary(workers, results, total_test_time)
+    # 3. Start the GUI on the main thread (blocks until window is closed)
+    dashboard.start()
 
 
 if __name__ == "__main__":

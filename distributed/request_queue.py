@@ -2,7 +2,7 @@ from queue import Queue
 from threading import Lock
 
 class TaskQueue:
-    def __init__(self, max_size=100):
+    def __init__(self, max_size=1000):
         self.max_size = max_size
         self.queue = Queue(maxsize=max_size)
         self.lock = Lock()
