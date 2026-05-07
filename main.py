@@ -21,8 +21,8 @@ from monitoring.dashboard import SystemDashboard
 # Experiment Settings
 # =========================
 
-NUM_REQUESTS = 200
-WORKER_CAPACITIES = [1, 4, 4] # Edit individual worker capacities here
+NUM_REQUESTS = 50
+WORKER_CAPACITIES = [1, 4, 4, 1] # Edit individual worker capacities here
 DELAY_BETWEEN_REQUESTS = 0
 
 LOAD_BALANCING_STRATEGY = "round_robin"
@@ -208,6 +208,7 @@ def main():
         "https://impure-oil-spleen.ngrok-free.dev/",
         "https://ankle-footprint-anger.ngrok-free.dev",
         "https://overkill-symphony-catnip.ngrok-free.dev",
+        "https://diocese-automated-catty.ngrok-free.dev/",
     ]
 
     task_queue = TaskQueue()
