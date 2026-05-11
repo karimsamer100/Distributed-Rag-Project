@@ -96,8 +96,26 @@ class GPUWorker:
                 raise RuntimeError("simulated worker failure")
 
             retrieved_chunks = self.retriever.retrieve(task.query)
-            mode = "rag" if retrieved_chunks else "fallback"
-            answer = generate_answer(task.query, retrieved_chunks, mode=mode, base_url=self.llm_url)
+
+            # Decide whether to use RAG or fallback based on similarity score
+            SIMILARITY_THRESHOLD = 0.45
+
+            mode = "fallback"
+
+            if retrieved_chunks:
+                best_score = retrieved_chunks[0].get("similarity_score", 0)
+
+                if best_score >= SIMILARITY_THRESHOLD:
+                    mode = "rag"
+
+            print(f"[{self.worker_id}] 🤖 Generation mode: {mode}")
+
+            answer = generate_answer(
+                task.query,
+                retrieved_chunks if mode == "rag" else None,
+                mode=mode,
+                base_url=self.llm_url
+            )
 
             latency = time.time() - start
 
