@@ -1,3 +1,14 @@
+# Distributed RAG System
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/dark/header.svg">
+  <img src="docs/assets/light/header.svg" width="100%" alt="1,000 requests, three machines, none lost. Machine 1 completed 531, machine 2 completed 404 and machine 3 completed 65.">
+</picture>
+
+**Question answering spread across several machines.** A master queues every request, picks a machine for it, and sends it again if that machine drops. Each machine runs the full RAG pipeline with a local LLM.
+
+> A team project for CSE354: Distributed Computing at Ain Shams University. [Meet the team](#team).
+
 <div align="center">
 
 <img src="https://img.shields.io/badge/Python-3.9+-3776AB?style=for-the-badge&logo=python&logoColor=white"/>
@@ -6,37 +17,127 @@
 <img src="https://img.shields.io/badge/Ollama-000000?style=for-the-badge&logo=ollama&logoColor=white"/>
 <img src="https://img.shields.io/badge/Ngrok-1F1E37?style=for-the-badge&logo=ngrok&logoColor=white"/>
 
-<br/><br/>
-
-# Distributed RAG System
-### Efficient Load Balancing & Ai Nodes  Task Distribution for 1000+ Concurrent LLM Requests
-
-*CSE354: Distributed Computing — Ain Shams University, Faculty of Engineering*
-
-<br/>
-
-```
-User Requests → Master Scheduler → Load Balancer → Remote AI Nodes Workers → RAG + LLM → Response
-```
-
 </div>
 
----
+| 1,000 / 1,000 | 12.48 s | 1.55 req/s | -25% |
+|:---:|:---:|:---:|:---:|
+| requests completed | average latency, end to end | throughput | latency vs Round Robin |
 
-## Overview
+The load test generated 1,000 requests and kept up to 20 in flight at a time. "Completed" means a worker returned a response. The test did not grade the answers.
 
-This project implements a  **distributed computing system** capable of handling **1000+ concurrent AI inference requests**. Each request flows through an intelligent load balancer, gets queued safely, is dispatched to a remote AI Nodes workers, goes through a full **RAG pipeline** backed by ChromaDB, and receives a locally-generated LLM response via Ollama — all with **zero client-level data loss**, even under partial node failure.
+## Why the load balancer matters
 
-The system was built, tested, and benchmarked as a group project for CSE354: Distributed Computing at Ain Shams University.
+The machines were not equal, so taking turns made fast ones wait for slow ones. Load-Aware routing picks the machine with the lowest `active / capacity` ratio instead.
 
----
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/dark/race.svg">
+  <img src="docs/assets/light/race.svg" width="100%" alt="Load-Aware finished 1,000 requests in 10:43 with 12.48 s average latency. Round Robin took 14:06 with 16.69 s.">
+</picture>
 
-## Architecture
+| 1,000 requests | Round Robin | Load-Aware | Difference |
+|---|---|---|---|
+| Average latency | 16.69 s | **12.48 s** | 25% lower |
+| Throughput | 1.18 req/s | **1.55 req/s** | 31% higher |
+| Total time | 846.09 s | **643.23 s** | 24% shorter |
+
+At 50 requests the picture was closer: Load-Aware had the lowest average latency, but Round Robin finished the batch sooner. The gain showed up at scale.
+
+<details>
+<summary><b>All strategies at 50 requests</b></summary>
+
+| Strategy | Completed | Failed | Avg latency | Throughput | Total time |
+|---|---|---|---|---|---|
+| Round Robin | 50/50 | 0 | 13.31 s | 1.24 req/s | 40.28 s |
+| Least Connections | 50/50 | 0 | 15.67 s | 0.94 req/s | 53.42 s |
+| **Load-Aware** | **50/50** | **0** | **12.65 s** | **1.11 req/s** | **44.85 s** |
+
+- **Round Robin** sends requests in turn. It suits machines that are all alike.
+- **Least Connections** picks the worker with the fewest active tasks. It suits tasks of uneven length.
+- **Load-Aware** picks the worker with the lowest share of its capacity in use. It suits mixed hardware.
+
+```python
+# config.py
+LOAD_BALANCING_STRATEGY = "load_aware"  # "round_robin" | "least_connections" | "load_aware"
+```
+
+</details>
+
+<details>
+<summary><b>Per-worker results and the final run output</b></summary>
+
+| Worker | Completed | Worker-level failures | Avg latency |
+|---|---|---|---|
+| Mawada | 531 | 1 | 4.66 s |
+| Zeyad | 404 | 1 | 6.18 s |
+| Karim | 65 | 0 | 9.80 s |
+
+Both worker-level failures were retried, so no client request failed. A fourth registered machine was offline for this run and received no work. The first two machines had 4 slots each and the third had 1.
+
+<img src="docs/assets/run-summary.webp" width="100%" alt="Terminal output of the 1,000-request run: 1000 completed, 0 failed, 0 rejected, 12.48 s average latency, 1.55 requests per second, 643.23 s total.">
+
+</details>
+
+## When a machine drops
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/dark/recovery.svg">
+  <img src="docs/assets/light/recovery.svg" width="100%" alt="A request running on a machine that goes offline returns to the task queue and is sent again to a machine that is online.">
+</picture>
+
+1. **Heartbeat.** The master checks `/health` on every worker each 5 seconds. A worker that fails is marked offline and gets no new work.
+2. **Rescue.** `recover_worker_tasks()` finds the requests that were running there and puts them back in the queue.
+3. **Retry.** A failed request is retried up to 3 times. After that it is dropped and the client is told.
+
+In the failure test, a worker disconnected in the middle of a request. These lines are from the master's log:
+
+```text
+[Karim] OFFLINE
+[RECOVERY] 🚑 Rescuing 1 tasks from failed Karim
+...
+[RETRY] Task 227d47 attempt 1
+...
+[Mawada] RECOVERED
+```
+
+<details>
+<summary><b>The rescue path in code</b></summary>
+
+```
+Worker OFFLINE detected
+       │
+       ▼
+TaskQueue.recover_worker_tasks(worker_id)
+       │
+       ├── Scan in_progress dict  [O(n) scan]
+       ├── task.fail()            [increment retry_count]
+       ├── in_progress.pop(tid)
+       └── queue.put(task)        [back to pending]
+```
+
+</details>
+
+## Watching it live
+
+The master opens a dashboard with each machine's status, running requests, completed count and average latency. This is part of the way through a Load-Aware run:
+
+<p align="center"><img src="docs/assets/dashboard.webp" width="85%" alt="Live dashboard showing three machines alive and one offline, with running requests, completed counts and average latency for each."></p>
+
+## How it fits together
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/dark/system.svg">
+  <img src="docs/assets/light/system.svg" width="100%" alt="A master with a task queue, scheduler and load balancer sends requests over ngrok to worker machines. Each one embeds, retrieves and generates locally.">
+</picture>
+
+Each worker owns its vector store and its LLM, so adding a machine means adding one entry to `config.py`. Workers expose `/health`, `/metrics` and `/process`.
+
+<details>
+<summary><b>Architecture as text</b></summary>
 
 ```
 ┌─────────────────────────────────────────────────────────────────┐
 │                        CLIENT LAYER                             │
-│              ThreadPoolExecutor · 1000+ generated users load    │
+│              ThreadPoolExecutor · 1,000 requests, 20 at a time  │
 └──────────────────────────┬──────────────────────────────────────┘
                            │
                            ▼
@@ -67,41 +168,10 @@ The system was built, tested, and benchmarked as a group project for CSE354: Dis
               └────────────────┘      └─────────────────┘     └────────────────┘
 ```
 
-Each worker is **fully self-contained** — it owns its retrieval pipeline, vector store, and LLM runtime. Adding more workers increases inference capacity without touching the master node.
+</details>
 
----
-
-## Features
-
-| Feature | Details |
-|---|---|
-| **Load Balancing** | Round Robin, Least Connections, Load-Aware routing |
-| **Task Queue** | Thread-safe producer-consumer queue with configurable max size |
-| **Fault Tolerance** | Health Monitoring the master-side RemoteWorker periodically checks each worker’s /health endpoint |
-| **RAG Pipeline** | ChromaDB + `sentence-transformers/all-MiniLM-L6-v2` |
-| **LLM Inference** | Local Ollama server running `qwen2.5:1.5b` per worker |
-| **Monitoring** | Real-time Tkinter dashboard with per-worker metrics |
-| **Distribution** | Ngrok tunneling across different physical machines/networks |
-| **Scalability** | Tested at 50, 100, 500, and 1000 concurrent requests |
-
----
-
-## Load Balancing Strategies
-
-```python
-# config.py
-LOAD_BALANCING_STRATEGY = "load_aware"  # "round_robin" | "least_connections" | "load_aware"
-```
-
-**Round Robin** — distributes requests sequentially. Ideal for homogeneous clusters.
-
-**Least Connections** — routes to the worker with the fewest active tasks. Prevents bottlenecks when tasks have variable duration.
-
-**Load-Aware** — selects the worker with the lowest utilization ratio (`active / capacity`). Best for heterogeneous hardware — which is exactly what this project ran on.
-
----
-
-## RAG Pipeline
+<details>
+<summary><b>RAG pipeline</b></summary>
 
 ```
 Raw Documents (CSV)
@@ -132,78 +202,95 @@ Raw Documents (CSV)
                         ▼
                  Final Answer
 ```
-—
-If the best similarity score falls below `0.45`, the system automatically switches to a **fallback prompt** using the model's general knowledge — no context is hallucinated.
 
----
+Remote workers answer from the retrieved context. The single-machine worker also has a fallback: if the best similarity score is below `0.45`, it answers from the general knowledge of the model instead.
 
-## Fault Tolerance
+</details>
 
-The system implements three layers of resilience:
+## Quick start
 
-**1. Heartbeat Monitoring**  each `RemoteWorker` pings its `/health` endpoint every 5 seconds. A failed worker is immediately marked `OFFLINE` and removed from the routing pool.
+#### Prerequisites
 
-**2. Automated Task Rescue** - when a worker goes offline, `recover_worker_tasks()` scans the `in_progress` map, identifies all orphaned tasks, and requeues them instantly.
+- Python 3.9+
+- [Ollama](https://ollama.ai) installed and running
+- `qwen2.5:1.5b` model pulled
 
-**3. Retry Logic** - every task carries a `retry_count` and `max_retries=3`. Tasks that fail are automatically requeued up to 3 times before being dropped (and the client is notified).
-
-```
-Worker OFFLINE detected
-       │
-       ▼
-TaskQueue.recover_worker_tasks(worker_id)
-       │
-       ├── Scan in_progress dict  [O(n) scan]
-       ├── task.fail()            [increment retry_count]
-       ├── in_progress.pop(tid)
-       └── queue.put(task)        [back to pending]
+```bash
+ollama pull qwen2.5:1.5b
 ```
 
----
+#### Installation
 
-## Benchmarks
+```bash
+git clone https://github.com/karimsamer100/Distributed-Rag-Project.git
+cd Distributed-Rag-Project
 
-### Strategy Comparison — 50 Concurrent Requests
+python -m venv .venv
+source .venv/bin/activate        # Windows: .venv\Scripts\activate
 
-| Strategy | Completed | Failed | Avg Latency | Throughput | Total Time |
-|---|---|---|---|---|---|
-| Round Robin | 50/50 | 0 | 13.31s | 1.20 req/s | 40.28s |
-| Least Connections | 50/50 | 0 | 15.67s | 0.94 req/s | 53.42s |
-| **Load-Aware** | **50/50** | **0** | **12.65s** | **1.11 req/s** | **44.85s** |
+pip install -r requirements.txt
+pip install fastapi uvicorn      # needed on worker machines
+```
 
-### Large-Scale — 1000 Concurrent Requests (Load-Aware)
+#### Build the Vector Index
 
-| Metric | Value |
-|---|---|
-| Total Requests | 1000 |
-| Completed | **1000** |
-| Failed (client-level) | **0** |
-| Rejected | **0** |
-| Avg End-to-End Latency | 12.48s |
-| Throughput | 1.50 req/s |
-| Total Test Time | 643.23s |
+Run this once before starting the system:
 
-### Round Robin vs. Load-Aware at 1000 Requests
+```bash
+python ingestion/build_index.py
+```
 
-| Metric | Round Robin | Load-Aware | Improvement |
-|---|---|---|---|
-| Avg Latency | 16.69s | 12.48s | ~25% faster |
-| Throughput | 1.18 req/s | 1.50 req/s | ~27% higher |
-| Total Time | 846.09s | 643.23s | ~24% shorter |
+#### Configure Workers
 
-### Per-Worker Distribution (1000-request run)
+Edit `config.py` to point to your worker nodes:
 
-| Worker | Completed | Worker-Level Failures | Avg Latency |
-|---|---|---|---|
-| Mawada | 531 | 1 | 4.66s |
-| Zeyad | 404 | 1 | 6.18s |
-| Karim | 65 | 0 | 9.80s |
+```python
+WORKERS = [
+    {"id": "worker-1", "url": "https://your-ngrok-url.ngrok-free.dev/", "capacity": 4},
+    {"id": "worker-2", "url": "https://another-url.ngrok-free.dev/",    "capacity": 4},
+]
 
-Load-aware routing naturally directed more traffic to faster machines.
+LOAD_BALANCING_STRATEGY = "load_aware"   # or "round_robin" / "least_connections"
+NUM_REQUESTS            = 50
+SCHEDULER_THREADS       = 6
+```
 
----
+#### Start a Worker Node (on each machine)
 
-## Project Structure
+```bash
+WORKER_ID=worker-1 OLLAMA_URL=http://localhost:11434 WORKER_CAPACITY=4 \
+uvicorn distributed.worker_server:app --host 0.0.0.0 --port 8000
+```
+
+Expose it with Ngrok:
+
+```bash
+ngrok http 8000
+```
+
+#### Run the System
+
+```bash
+python main.py
+```
+
+The real-time monitoring dashboard will open automatically. The experiment runs in a background thread.
+
+<details>
+<summary><b>Configuration reference</b></summary>
+
+| Variable | Default | Description |
+|---|---|---|
+| `LOAD_BALANCING_STRATEGY` | `"round_robin"` | Routing algorithm |
+| `NUM_REQUESTS` | `10` | Total requests to send |
+| `DELAY_BETWEEN_REQUESTS` | `0` | Seconds between request submissions |
+| `SCHEDULER_THREADS` | `6` | Background worker manager threads |
+| `WORKER_CAPACITY` (env) | `1` | Max concurrent tasks per worker |
+
+</details>
+
+<details>
+<summary><b>Project structure</b></summary>
 
 ```
 distributed-rag-project/
@@ -251,91 +338,10 @@ distributed-rag-project/
 └── requirements.txt
 ```
 
----
+</details>
 
-## Quick Start
-
-### Prerequisites
-
-- Python 3.9+
-- [Ollama](https://ollama.ai) installed and running
-- `qwen2.5:1.5b` model pulled
-
-```bash
-ollama pull qwen2.5:1.5b
-```
-
-### Installation
-
-```bash
-git clone https://github.com/karimsamer100/Distributed-Rag-Project.git
-cd Distributed-Rag-Project
-
-python -m venv .venv
-source .venv/bin/activate        # Windows: .venv\Scripts\activate
-
-pip install -r requirements.txt
-```
-
-### Build the Vector Index
-
-Run this once before starting the system:
-
-```bash
-python ingestion/build_index.py
-```
-
-### Configure Workers
-
-Edit `config.py` to point to your worker nodes:
-
-```python
-WORKERS = [
-    {"id": "worker-1", "url": "https://your-ngrok-url.ngrok-free.dev/", "capacity": 4},
-    {"id": "worker-2", "url": "https://another-url.ngrok-free.dev/",    "capacity": 4},
-]
-
-LOAD_BALANCING_STRATEGY = "load_aware"   # or "round_robin" / "least_connections"
-NUM_REQUESTS            = 50
-SCHEDULER_THREADS       = 6
-```
-
-### Start a Worker Node (on each machine)
-
-```bash
-WORKER_ID=worker-1 OLLAMA_URL=http://localhost:11434 WORKER_CAPACITY=4 \
-uvicorn distributed.worker_server:app --host 0.0.0.0 --port 8000
-```
-
-Expose it with Ngrok:
-
-```bash
-ngrok http 8000
-```
-
-### Run the System
-
-```bash
-python main.py
-```
-
-The real-time monitoring dashboard will open automatically. The experiment runs in a background thread.
-
----
-
-## Configuration Reference
-
-| Variable | Default | Description |
-|---|---|---|
-| `LOAD_BALANCING_STRATEGY` | `"round_robin"` | Routing algorithm |
-| `NUM_REQUESTS` | `10` | Total requests to send |
-| `DELAY_BETWEEN_REQUESTS` | `0` | Seconds between request submissions |
-| `SCHEDULER_THREADS` | `6` | Background worker manager threads |
-| `WORKER_CAPACITY` (env) | `1` | Max concurrent tasks per worker |
-
----
-
-## Technology Stack
+<details>
+<summary><b>Technology stack</b></summary>
 
 | Layer | Technology |
 |---|---|
@@ -348,24 +354,21 @@ The real-time monitoring dashboard will open automatically. The experiment runs 
 | Networking | HTTP via Ngrok tunnels |
 | Dashboard | Tkinter |
 
----
+</details>
+
+## Report and slides
+
+- [Project report (PDF)](docs/Distributed_Project_Report.pdf)
+- [Presentation (PPTX)](docs/Distributed-Project-Presentation.pptx)
+
+The report lists throughput as 1.50 req/s. The recorded run shows 1.55, which matches 1,000 requests in 643.23 seconds.
 
 ## Team
 
-| Name | ID |
-|---|---|
-| Karim Samer Mostafa | 23P0439 |
-| Mawada Ahmed Eissa | 23P0265 |
-| Maya Ramy Abdelhamid | 23P0241 |
-| Madonna Emad Labib | 23P0325 |
-| Zeyad Abdelmgeed Saeed | 23P0072 |
+- Karim Samer Mostafa
+- Mawada Ahmed Eissa
+- Maya Ramy Abdelhamid
+- Madonna Emad Labib
+- Zeyad Abdelmgeed Saeed
 
-*Ain Shams University - Faculty of Engineering - CSE354: Distributed Computing, S2 2025/2026*
-
----
-
-<div align="center">
-
-**[GitHub Repository](https://github.com/karimsamer100/Distributed-Rag-Project.git)**
-
-</div>
+*Ain Shams University, Faculty of Engineering. CSE354: Distributed Computing, S2 2025/2026.*
